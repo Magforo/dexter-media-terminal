@@ -36,8 +36,7 @@ def shifted_copy(source: Path, delay: float, target: Path | None = None) -> Path
     return target
 
 
-def main():
-    root = tk.Tk()
+def build_window(root):
     root.title('Синхронизация звука')
     root.geometry('560x280')
     root.resizable(False, False)
@@ -86,6 +85,11 @@ def main():
     button = ttk.Button(frame, text='Создать исправленную копию', command=start)
     button.grid(row=5, column=0, columnspan=2, sticky='ew', pady=(18, 8))
     ttk.Label(frame, textvariable=status, wraplength=500).grid(row=6, column=0, columnspan=2, sticky='w')
+
+
+def main():
+    root = tk.Tk()
+    build_window(root)
     root.mainloop()
 
 

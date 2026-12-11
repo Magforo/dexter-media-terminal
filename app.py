@@ -51,14 +51,17 @@ class App:
         self.client = None
         self.loaded_url = ""
         self.cache = {}
+        self.stream_jobs = set()
+        self.selected_episode = None
         self.masters = []
         self.busy = False
+        self.stream_loading = False
+        self.tool_windows = {}
         self.process = None
         self.cancelled = False
         self.closed = False
         self.last_error = ""
         self.hybrid_progress = False
-        self.stream_request = 0
         self.last_selection = self._load_selection()
         self.previous_audio = ""
         self.restoring_audio = False
@@ -73,9 +76,7 @@ class App:
         self.url.trace_add("write", lambda *_: self._sync())
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_timer = self.root.after(100, self._poll)
-        self.auto_timer = None
-        if auto_load:
-            self.auto_timer = self.root.after(200, self.load_catalog)
+        self.auto_timer = self.root.after(1, self.load_catalog) if auto_load else None
 
     def _load_selection(self):
         try:
@@ -124,7 +125,10 @@ class App:
         self.root.option_add("*TCombobox*Listbox.foreground", "#f8f2f4")
         self.root.option_add("*TCombobox*Listbox.selectBackground", "#713c49")
         self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
-        theme = self.theme = TerminalTheme(self.root)
+        owner = self.root._root()
+        if not hasattr(owner, "terminal_theme"):
+            owner.terminal_theme = TerminalTheme(owner)
+        theme = self.theme = owner.terminal_theme
         self.download_icon = theme.icon("download", "#d8fff1", 22)
         self.stop_icon = theme.icon("stop", "#d8fff1", 22)
 
@@ -193,18 +197,46 @@ class App:
     def _install_tools_menu(self):
         menu = tk.Menu(self.root)
         tools = tk.Menu(menu, tearoff=False)
-        for label, mode in (("Скачать видео", "--video"), ("Скачать озвучку", "--audio"),
-                            ("Синхронизация звука", "--sync")):
+        items = [("Синхронизация звука", "--sync")]
+        if not self.SHOW_QUALITY:
+            items.insert(0, ("Скачать видео", "--video"))
+        else:
+            items.insert(0, ("Скачать озвучку", "--audio"))
+        for label, mode in items:
             tools.add_command(label=label, command=lambda mode=mode: self._open_tool(mode))
         menu.add_cascade(label="Инструменты", menu=tools)
         self.root.configure(menu=menu)
 
     def _open_tool(self, mode):
-        try:
-            subprocess.Popen([sys.executable, mode], cwd=ROOT, creationflags=HIDDEN,
-                             env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
-        except OSError as exc:
-            self._error(str(exc))
+        current_mode = "--video" if self.SHOW_QUALITY else "--audio"
+        owner = self.root._root()
+        if self.root is not owner:
+            if mode == owner.toolbox_mode:
+                owner.deiconify()
+                owner.lift()
+                owner.focus_set()
+                return
+            owner.open_terminal_tool(mode)
+            return
+        owner.toolbox_mode = current_mode
+        owner.open_terminal_tool = self._open_tool
+        existing = self.tool_windows.get(mode)
+        if existing is not None and existing[0].winfo_exists():
+            existing[0].deiconify()
+            existing[0].lift()
+            existing[0].focus_set()
+            return
+        window = tk.Toplevel(owner)
+        if mode == "--sync":
+            from sync_audio import build_window
+            build_window(window)
+            close = window.destroy
+        elif mode == "--audio":
+            from audio_app import AudioApp
+            close = AudioApp(window).close
+        else:
+            close = App(window).close
+        self.tool_windows[mode] = window, close
 
     def _combo(self, parent, label, variable, callback, *, row=0, column=0, gap=0):
         card = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10))
@@ -228,12 +260,15 @@ class App:
 
     def _sync(self):
         free = not self.busy and self.process is None
+        can_navigate = (free or self.stream_loading) and self.process is None
         valid_page = self.client is not None and self.url.get().strip() == self.loaded_url
-        self.url_entry.configure(state="normal" if free else "disabled")
-        self.find_button.configure(state="normal" if free and self.url.get().strip() else "disabled")
-        for widget, variable in ((self.season_box, self.season), (self.episode_box, self.episode),
-                                 (self.quality_box, self.quality), (self.audio_box, self.audio)):
-            widget.configure(state="readonly" if free and valid_page and variable.get() else "disabled")
+        self.url_entry.configure(state="normal" if can_navigate else "disabled")
+        self.find_button.configure(state="normal" if can_navigate and self.url.get().strip() else "disabled")
+        for widget, variable, enabled in (
+            (self.season_box, self.season, can_navigate), (self.episode_box, self.episode, can_navigate),
+            (self.quality_box, self.quality, free), (self.audio_box, self.audio, free),
+        ):
+            widget.configure(state="readonly" if enabled and valid_page and variable.get() else "disabled")
         self.download_button.configure(
             text="Остановить" if self.process is not None else self.DOWNLOAD_TEXT,
             image=self.stop_icon if self.process is not None else self.download_icon,
@@ -255,11 +290,13 @@ class App:
         threading.Thread(target=run, daemon=True).start()
 
     def load_catalog(self):
-        if self.busy or self.process is not None or not self.url.get().strip():
+        if (self.busy and not self.stream_loading) or self.process is not None or not self.url.get().strip():
             return
         url = self.url.get().strip()
-        self.stream_request += 1
         self.client = None
+        self.stream_loading = False
+        self.selected_episode = None
+        self.stream_jobs.clear()
         self.loaded_url = ""
         self.cache.clear()
         self.masters = []
@@ -304,30 +341,54 @@ class App:
         if remember:
             self._remember_selection(self.previous_audio)
         self.audio.set("")
-        key = episode["id"]
-        self.stream_request += 1
-        request_id = self.stream_request
+        key = self.selected_episode = episode["id"]
         if key in self.cache:
+            self._stop_stream_progress()
             self._streams_ready((key, self.cache[key]))
+            self._prefetch_next()
         else:
-            client = self.client
-            self.busy = True
+            self.busy = self.stream_loading = True
             self.status.set("Проверяем качество и озвучки…")
             self.progress.configure(mode="indeterminate")
             self.progress.start(12)
             self._sync()
+            self._request_streams(episode)
 
-            def read_streams():
-                masters = []
-                try:
-                    for item in client.masters(episode, quick=True):
-                        masters.append(item)
-                        self.events.put(("stream_partial", (request_id, key, list(masters))))
-                    self.events.put(("stream_done", (request_id, key, masters)))
-                except Exception as exc:
-                    self.events.put(("stream_error", (request_id, str(exc))))
+    def _request_streams(self, episode):
+        client, key = self.client, episode["id"]
+        if key in self.stream_jobs:
+            return
+        self.stream_jobs.add(key)
 
-            threading.Thread(target=read_streams, daemon=True).start()
+        def read_streams():
+            masters = []
+            try:
+                for item in client.masters(episode, quick=True):
+                    masters.append(item)
+                    self.events.put(("stream_partial", (client, key, list(masters))))
+                self.events.put(("stream_done", (client, key, masters)))
+            except Exception as exc:
+                self.events.put(("stream_error", (client, key, str(exc))))
+
+        threading.Thread(target=read_streams, daemon=True).start()
+
+    def _stop_stream_progress(self):
+        self.busy = self.stream_loading = False
+        self.progress.stop()
+        self.progress.configure(mode="determinate", value=0)
+
+    def _prefetch_next(self):
+        if (self.stream_jobs or self.client is None or not hasattr(self.client, "masters")
+                or self.url.get().strip() != self.loaded_url):
+            return
+        current = int(self.episode.get())
+        season = self.season.get()
+        candidates = [episode for episode in self.client.episodes
+                      if str(episode["season"]["order"]) == season and episode.get("episodeVariants")
+                      and int(episode["order"]) > current]
+        next_episode = min(candidates, key=lambda episode: int(episode["order"]), default=None)
+        if next_episode is not None and next_episode["id"] not in self.cache:
+            self._request_streams(next_episode)
 
     def _streams_ready(self, result, cache=True):
         key, masters = result
@@ -478,26 +539,32 @@ class App:
             while True:
                 event, payload = self.events.get_nowait()
                 if event in ("stream_partial", "stream_done", "stream_error"):
-                    request_id = payload[0]
-                    if request_id != self.stream_request:
+                    client, key, result = payload
+                    if client is not self.client:
                         continue
-                    if self.process is not None:
-                        if event == "stream_done":
-                            self.cache[payload[1]] = payload[2]
+                    if event != "stream_partial":
+                        self.stream_jobs.discard(key)
+                    if event == "stream_done" and result:
+                        self.cache[key] = result
+                    if self.process is not None or key != self.selected_episode:
                         continue
-                    self.busy = False
-                    self.progress.stop()
-                    self.progress.configure(mode="determinate", value=0)
                     try:
                         if event == "stream_error":
+                            self._stop_stream_progress()
                             if self.masters:
                                 self.status.set("Некоторые озвучки недоступны. Остальные можно выбрать.")
                             else:
-                                self._error(payload[1])
+                                self._error(result)
                         else:
-                            self._streams_ready((payload[1], payload[2]), cache=event == "stream_done")
-                            if event == "stream_partial":
-                                self.status.set("Ищем дополнительные озвучки…")
+                            finished = event == "stream_done"
+                            if not finished and not any(master.videos and master.audios for _, master in result):
+                                continue
+                            self._stop_stream_progress()
+                            if not finished or self.restoring_audio or result != self.masters:
+                                self._streams_ready((key, result), cache=finished and bool(result))
+                            self.status.set("Всё готово к скачиванию." if finished else "Ищем дополнительные озвучки…")
+                            if finished:
+                                self._prefetch_next()
                     except Exception as exc:
                         self._error(str(exc))
                     self._sync()
@@ -522,7 +589,7 @@ class App:
                 self._sync()
         except queue.Empty:
             pass
-        self.poll_timer = self.root.after(100, self._poll)
+        self.poll_timer = self.root.after(35 if self.busy or self.process is not None else 100, self._poll)
 
     def open_folder(self):
         self.OUTPUT_DIR.mkdir(exist_ok=True)
@@ -545,6 +612,9 @@ class App:
             self.process.terminate()
 
     def close(self):
+        for window, close in self.tool_windows.values():
+            if window.winfo_exists():
+                close()
         self.closed = True
         self.root.after_cancel(self.poll_timer)
         if self.auto_timer is not None:

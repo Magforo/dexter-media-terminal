@@ -306,7 +306,7 @@ class RetryTests(unittest.TestCase):
                 attempts.append((info['url'], self.options['continuedl']))
                 if len(attempts) == 1:
                     raise yt_dlp.utils.DownloadError('Read timed out')
-        with tempfile.TemporaryDirectory() as folder, patch('download_video.yt_dlp.YoutubeDL', FakeDownloader), patch('download_video.time.sleep'):
+        with tempfile.TemporaryDirectory() as folder, patch('yt_dlp.YoutubeDL', FakeDownloader), patch('download_video.time.sleep'):
             download_track('https://old.test/video', Path(folder) / 'video.ts', {}, 2, 'Видео',
                            refresh=lambda: ('https://new.test/video', {'Referer': 'https://test/'}))
         self.assertEqual(attempts, [('https://old.test/video', True), ('https://new.test/video', True)])

@@ -126,7 +126,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.app.quality.get(), '1080p')
         self.assertEqual(self.app.audio.get(), 'Многоголосый (RUS)')
 
-    def test_slow_extra_source_does_not_block_selection_and_stale_results_are_ignored(self):
+    def test_slow_extra_source_does_not_block_selection_or_replace_current_episode(self):
         release = threading.Event()
         hybrid = Master([Video('v', 1920, 1072, 1080, 'hybrid', 10)],
                         [Audio('a', 'Многоголосый (RUS)', 'hybrid', 'rus')])
@@ -158,7 +158,34 @@ class AppTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertEqual(self.app.episode.get(), '1')
             self.assertIn('Многоголосый (RUS)', self.app.audio_box['values'])
-            self.assertNotIn(14, self.app.cache)
+            self.assertEqual(self.app.selected_episode, 21)
+        finally:
+            release.set()
+
+    def test_switch_episodes_while_first_request_is_pending(self):
+        release = threading.Event()
+        self.app.cache.clear()
+        self.episodes.append({"id": 15, "order": 5, "season": {"order": 1}, "episodeVariants": [{}]})
+
+        def masters(episode, quick=False):
+            if episode["id"] == 14:
+                release.wait(4)
+            yield {}, MASTER
+
+        self.client.masters = masters
+        try:
+            self.app.load_streams()
+            self.assertTrue(self.app.busy)
+            self.assertEqual(str(self.app.episode_box["state"]), "readonly")
+            self.app.episode.set("5")
+            self.app.load_streams()
+            deadline = time.monotonic() + 2
+            while 15 not in self.app.cache and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            self.assertIn(15, self.app.cache)
+            self.assertEqual(self.app.episode.get(), "5")
+            self.assertFalse(self.app.busy)
         finally:
             release.set()
 

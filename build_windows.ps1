@@ -16,5 +16,17 @@ if (-not (Test-Path -LiteralPath $ffmpegLicense)) {
 if ((Get-FileHash -LiteralPath $ffmpegLicense -Algorithm SHA256).Hash -ne '8CEB4B9EE5ADEDDE47B31E975C1D90C73AD27B6B165A1DCD80C7C545EB65B903') {
     throw 'The bundled FFmpeg license text did not pass SHA-256 verification.'
 }
-& $python -m PyInstaller --noconfirm .\DexterMediaTerminal.spec
-if ($LASTEXITCODE -ne 0) { throw 'EXE build failed.' }
+$previousMode = $env:DEXTER_PORTABLE
+try {
+    $env:DEXTER_PORTABLE = '0'
+    & $python -m PyInstaller --noconfirm --workpath build\fast .\DexterMediaTerminal.spec
+    if ($LASTEXITCODE -ne 0) { throw 'Fast-start build failed.' }
+    $bundle = '.\dist\DexterMediaTerminal-Windows-x64'
+    Compress-Archive -LiteralPath $bundle -DestinationPath "$bundle.zip" -Force
+    $env:DEXTER_PORTABLE = '1'
+    & $python -m PyInstaller --noconfirm --workpath build\portable .\DexterMediaTerminal.spec
+    if ($LASTEXITCODE -ne 0) { throw 'Standalone EXE build failed.' }
+}
+finally {
+    $env:DEXTER_PORTABLE = $previousMode
+}

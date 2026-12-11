@@ -2,6 +2,7 @@
 
 from importlib.metadata import distribution, PackageNotFoundError
 from pathlib import Path
+import os
 import sys
 
 
@@ -31,9 +32,13 @@ a = Analysis(
            ("THIRD_PARTY.md", "."), *license_files()],
 )
 pyz = PYZ(a.pure)
+portable = os.environ.get("DEXTER_PORTABLE") == "1"
 exe = EXE(
-    pyz, a.scripts, a.binaries, a.datas, [],
+    pyz, a.scripts, a.binaries if portable else [], a.datas if portable else [], [],
     name="DexterMediaTerminal-Windows-x64",
+    exclude_binaries=not portable,
     console=False,
     upx=False,
 )
+if not portable:
+    coll = COLLECT(exe, a.binaries, a.datas, name="DexterMediaTerminal-Windows-x64", upx=False)

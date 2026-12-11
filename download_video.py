@@ -23,7 +23,6 @@ import requests
 from requests.adapters import HTTPAdapter
 from requests.utils import select_proxy
 from urllib3.util.retry import Retry
-import yt_dlp
 
 
 BUNDLED = getattr(sys, "frozen", False)
@@ -397,6 +396,8 @@ class Progress:
 
 
 def download_track(url: str, path: Path, headers: dict, workers: int, label: str, refresh=None):
+    import yt_dlp
+
     options = {
         "outtmpl": str(path), "quiet": True, "noprogress": True,
         "continuedl": True, "overwrites": False, "nopart": False,
@@ -793,6 +794,8 @@ def save_episode(client: Player3, episode: dict, variant: dict, video: Video, au
 
 
 def main(argv=None) -> int:
+    import yt_dlp
+
     parser = argparse.ArgumentParser(description="Скачивание сериалов с uakinogo, исключительно из Плеера 3.")
     parser.add_argument("url", help="Адрес страницы сериала")
     parser.add_argument("--season", type=int, default=1)

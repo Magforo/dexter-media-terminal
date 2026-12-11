@@ -31,6 +31,7 @@ class TerminalTheme:
     def __init__(self, root):
         self.root = root
         self.images = []
+        self.icons = {}
         self.style = ttk.Style(root)
         self.style.theme_create("metro-terminal", parent="clam")
         self.style.theme_use("metro-terminal")
@@ -145,6 +146,9 @@ class TerminalTheme:
         self.style.map(style_name, foreground=[("disabled", "#9dafa9" if name == "Primary" else "#b39ba4")])
 
     def icon(self, name, color, size=20):
+        key = (name, color, size)
+        if key in self.icons:
+            return self.icons[key]
         paths = {
             "chevron": [[(4, 7), (10, 13), (16, 7)]],
             "search": [[(13, 13), (17, 17)], [(14, 8), (13, 4), (10, 2.5), (6, 3),
@@ -166,6 +170,7 @@ class TerminalTheme:
                     y = round((ay + (by - ay) * blend) * size / 20)
                     image.put(color, to=(x, y, x + 2, y + 2))
         self.images.append(image)
+        self.icons[key] = image
         return image
 
     def heading(self, parent, title, subtitle):
