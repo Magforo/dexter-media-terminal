@@ -25,6 +25,7 @@ from download_video import (
     normalized_audio,
     playlist_duration,
     refresh_default,
+    refresh_hls_track,
     safe_name,
     select_episodes,
     select_streams,
@@ -67,21 +68,6 @@ def verify_audio(ffmpeg: str, path: Path, expected_duration: float) -> dict:
         "codec": codec, "duration_seconds": duration, "audio_streams": 1,
         "video_streams": 0, "packet_check": "passed", "size_bytes": path.stat().st_size,
     }
-
-
-def refresh_audio_track(page_url: str, season: int, episode_number: int, variant_id: int,
-                        quality: int, audio_name: str) -> tuple[str, dict]:
-    client = Player3(page_url)
-    episode = select_episodes(client.episodes, season, str(episode_number))[0]
-    for variant, master in client.masters(episode, quick=True):
-        if variant.get("hybrid") or variant.get("id") != variant_id:
-            continue
-        try:
-            _, selected = select_streams(master, quality, audio_name)
-            return selected.url, client.media_headers
-        except DownloadError:
-            continue
-    raise DownloadError("Выбранная аудиодорожка больше недоступна.")
 
 
 def _existing_result(output: Path, stem: str, report: Path):
@@ -130,7 +116,8 @@ def save_audio(client: Player3, episode: dict, variant: dict, video: Video, audi
         source = work / "audio.ts"
 
         def refresh():
-            return refresh_audio_track(client.page_url, season, number, variant["id"], video.quality, audio.name)
+            return refresh_hls_track(client.page_url, season, number, video.quality, variant["id"],
+                                     (video.width, video.height), audio.name)
 
         download_track(audio.url, source, client.media_headers, workers, "Озвучка", refresh=refresh)
         codec, downloaded_duration, _ = inspect_audio(ffmpeg, source)

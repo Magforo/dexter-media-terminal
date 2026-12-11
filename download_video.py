@@ -119,6 +119,8 @@ class Player3:
         retry = Retry(total=4, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
         self.session.mount("https://", HTTPAdapter(max_retries=retry))
         self.session.mount("http://", HTTPAdapter(max_retries=retry))
+        self.stream_session = requests.Session()
+        self.stream_session.headers["User-Agent"] = USER_AGENT
         page = self.get_page(page_url)
         iframe = self.get(player3_url(page.text, page.url), headers={"Referer": page.url})
         html = iframe.content.decode("utf-8-sig")
@@ -167,12 +169,16 @@ class Player3:
         if urlsplit(url).scheme not in ("https", "http"):
             raise DownloadError("Поддерживаются только HTTP(S)-адреса.")
         try:
-            response = self.session.get(url, timeout=(15, 45), **kwargs)
+            streaming = kwargs.get("stream", False)
+            session = self.stream_session if streaming else self.session
+            response = session.get(url, timeout=(8, 15) if streaming else (15, 45), **kwargs)
             response.raise_for_status()
             return response
         except requests.RequestException as exc:
             # Signed paths and query strings should not end up in logs.
             status = getattr(getattr(exc, "response", None), "status_code", None)
+            if exc.response is not None:
+                exc.response.close()
             raise DownloadError(f"Не удалось получить данные с {urlsplit(url).hostname}: "
                                 f"{('HTTP ' + str(status)) if status else type(exc).__name__}.") from exc
 
@@ -401,8 +407,8 @@ def download_track(url: str, path: Path, headers: dict, workers: int, label: str
     options = {
         "outtmpl": str(path), "quiet": True, "noprogress": True,
         "continuedl": True, "overwrites": False, "nopart": False,
-        "retries": 3, "fragment_retries": 3, "skip_unavailable_fragments": False,
-        "concurrent_fragment_downloads": workers, "socket_timeout": 60,
+        "retries": 1, "fragment_retries": 1, "skip_unavailable_fragments": False,
+        "concurrent_fragment_downloads": workers, "socket_timeout": 15,
         "http_headers": headers, "progress_hooks": [Progress(label)],
         "fixup": "never", "cachedir": False,
     }
@@ -426,9 +432,13 @@ def download_track(url: str, path: Path, headers: dict, workers: int, label: str
                 raise
             current_size = partial.stat().st_size if partial.exists() else 0
             failures = 0 if current_size > previous_size else failures + 1
+            status = re.search(r"HTTP Error (\d{3})", str(exc), flags=re.I)
+            reason = f" (HTTP {status.group(1)})" if status else ""
             if failures >= 6:
-                raise DownloadError(f"Сервер видео не отвечает. Части сохранены; нажмите «Скачать серию» для продолжения.") from exc
-            print("Повторное подключение к видео; скачанные части сохранены…", flush=True)
+                track = "озвучки" if label == "Озвучка" else "видео"
+                raise DownloadError(f"Сервер {track} не отдаёт фрагмент{reason}. Скачанные части сохранены.") from exc
+            stage = "озвучке" if label == "Озвучка" else "видео"
+            print(f"Повторное подключение к {stage} ({failures + 1}/6){reason}. Скачанные части сохранены.", flush=True)
             time.sleep(min(2 * (failures + 1), 10))
             if refresh is not None:
                 try:
@@ -437,17 +447,23 @@ def download_track(url: str, path: Path, headers: dict, workers: int, label: str
                     print(f"Не удалось обновить ссылку: {refresh_error}. Повторяем запрос…", flush=True)
 
 
-def refresh_hybrid_video(page_url, season, episode_number, quality, source_id, expected_size):
+def refresh_hls_track(page_url, season, episode_number, quality, source_id, expected_size, audio_name=None):
     client = Player3(page_url)
     episode = select_episodes(client.episodes, season, str(episode_number))[0]
     for variant, master in client.masters(episode, quick=True):
         if variant.get('hybrid') or variant.get('id') != source_id:
             continue
         choices = [v for v in master.videos if v.quality == quality and (v.width, v.height) == expected_size]
-        if choices:
-            selected = max(choices, key=lambda v: v.bandwidth)
-            return selected.url, client.media_headers
-    raise DownloadError('Исходное видео или его качество больше недоступно.')
+        if audio_name is not None:
+            try:
+                selected_video, selected = select_streams(master, quality, audio_name)
+            except DownloadError:
+                continue
+            if (selected_video.width, selected_video.height) == expected_size:
+                return selected.url, client.media_headers
+        elif choices:
+            return max(choices, key=lambda v: v.bandwidth).url, client.media_headers
+    raise DownloadError('Выбранный поток или его качество больше недоступны.')
 
 
 def refresh_default(page_url, season, episode_number, variant_id):
@@ -491,23 +507,34 @@ def fetch_default(client, url: str, work: Path, refresh=None) -> Path:
     if target.exists():
         return target
     partial = work / 'default_source.mp4.part'
+    headers = client.media_headers
+    cdn_url = None
+    best_size = partial.stat().st_size if partial.exists() else 0
     failures = 0
     last = 0.0
     while True:
         offset = partial.stat().st_size if partial.exists() else 0
-        headers = dict(client.media_headers)
+        request_headers = dict(headers)
         if offset:
-            headers['Range'] = f'bytes={offset}-'
+            request_headers['Range'] = f'bytes={offset}-'
         try:
-            with client.get(url, headers=headers, stream=True) as response:
+            with client.get(cdn_url or url, headers=request_headers, stream=True) as response:
                 content_type = response.headers.get('Content-Type', '').lower()
                 if not content_type.startswith('video/mp4'):
                     raise DownloadError('Источник Default вернул не MP4. Попробуйте позже.')
+                if getattr(response, "url", url) != url:
+                    cdn_url = response.url
                 if offset and response.status_code != 206:
-                    offset = 0
-                if offset and not response.headers.get('Content-Range', '').startswith(f'bytes {offset}-'):
-                    raise DownloadError('Сервер вернул неверный диапазон данных.')
-                total = int(response.headers.get('Content-Length', 0)) + offset
+                    raise requests.ConnectionError("Server ignored the resume range")
+                size = int(response.headers.get('Content-Length', 0))
+                total = size
+                if response.status_code == 206:
+                    byte_range = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', ''))
+                    if not byte_range:
+                        raise DownloadError('Сервер вернул неверный диапазон данных.')
+                    start, end, total = map(int, byte_range.groups())
+                    if start != offset or end < start or end >= total or (size and size != end - start + 1):
+                        raise DownloadError('Сервер вернул неверный диапазон данных.')
                 count = offset
                 with partial.open('ab' if offset else 'wb') as handle:
                     for chunk in response.iter_content(64 * 1024):
@@ -522,29 +549,41 @@ def fetch_default(client, url: str, work: Path, refresh=None) -> Path:
                     raise requests.ConnectionError('Incomplete download')
             partial.replace(target)
             return target
-        except requests.RequestException as exc:
-            current = partial.stat().st_size if partial.exists() else 0
-            failures = 0 if current > offset else failures + 1
-            if failures >= 10:
-                raise DownloadError('Сервер прервал загрузку Default. Повторите скачивание для докачки.') from exc
-            print('Повторное подключение к озвучке…', flush=True)
-            time.sleep(min(failures + 1, 5))
-        except DownloadError as exc:
+        except (DownloadError, requests.RequestException) as exc:
             text = str(exc).lower()
-            transient = ('retryerror', 'connectionerror', 'timeout', 'http 403', 'http 410',
+            transient = ('retryerror', 'connectionerror', 'timeout', 'http 403', 'http 404', 'http 410',
                          'http 429', 'http 500', 'http 502', 'http 503', 'http 504')
-            if not any(part in text for part in transient):
+            if isinstance(exc, DownloadError) and not any(part in text for part in transient):
                 raise DownloadError(f'Источник озвучки Default недоступен: {exc}') from exc
-            failures += 1
-            if failures >= 10:
-                raise DownloadError('Сервер озвучки не отвечает. Скачанные части сохранены; повторите попытку.') from exc
-            print('Повторное подключение к озвучке; скачанные части сохранены…', flush=True)
-            time.sleep(min(failures + 1, 5))
-            if refresh is not None:
+            current = partial.stat().st_size if partial.exists() else 0
+            advanced = current > best_size
+            failures = 0 if advanced else failures + 1
+            best_size = max(best_size, current)
+            reason = re.search(r"HTTP \d{3}", str(exc))
+            reason = reason.group() if reason else "обрыв соединения"
+            if failures >= 8:
+                raise DownloadError(f'Сервер озвучки Default недоступен ({reason}). Скачанные части сохранены.') from exc
+            print(f'Повторное подключение к озвучке ({failures + 1}/8; {reason}). '
+                  f'Сохранено {current / 1024**2:.1f} МБ.', flush=True)
+            if not advanced and cdn_url is not None:
+                cdn_url = None
+            if cdn_url is None and refresh is not None:
                 try:
-                    url, client.media_headers = refresh()
+                    url, headers = refresh()
                 except DownloadError:
                     pass
+            # Ask the player for a CDN redirect with a small range when the
+            # gateway fails on a resume request. Only stream from a URL it returned.
+            if cdn_url is None and current and failures >= 2:
+                try:
+                    with client.get(url, headers={**headers, 'Range': 'bytes=0-65535'}, stream=True) as probe:
+                        if probe.headers.get('Content-Type', '').lower().startswith('video/mp4'):
+                            resolved = getattr(probe, "url", url)
+                            if resolved != url:
+                                cdn_url = resolved
+                except (DownloadError, requests.RequestException):
+                    pass
+            time.sleep(min(failures + 1, 5))
 
 
 def save_episode(client: Player3, episode: dict, variant: dict, video: Video, audio: Audio,
@@ -589,7 +628,7 @@ def save_episode(client: Player3, episode: dict, variant: dict, video: Video, au
                 print('Повторное подключение к видео; обновляем ссылку…', flush=True)
                 time.sleep(min(2 * (attempt + 1), 8))
                 try:
-                    new_url, new_headers = refresh_hybrid_video(client.page_url, season, number, video.quality,
+                    new_url, new_headers = refresh_hls_track(client.page_url, season, number, video.quality,
                                                                 source_id, (video.width, video.height))
                     video = Video(new_url, video.width, video.height, video.quality, video.audio_group, video.bandwidth)
                     client.media_headers = new_headers
@@ -621,7 +660,7 @@ def save_episode(client: Player3, episode: dict, variant: dict, video: Video, au
             print('Этап: видео', flush=True)
             if source_id is not None:
                 def refresh():
-                    return refresh_hybrid_video(client.page_url, season, number, video.quality,
+                    return refresh_hls_track(client.page_url, season, number, video.quality,
                                                 source_id, (video.width, video.height))
                 download_track(video.url, video_file, client.media_headers, workers, "Видео", refresh=refresh)
             else:
@@ -759,8 +798,13 @@ def save_episode(client: Player3, episode: dict, variant: dict, video: Video, au
     work = output / ("." + stem + f".v{variant['id']}.parts")
     work.mkdir(exist_ok=True)
     video_file, audio_file = work / "video.ts", work / "audio.ts"
-    download_track(video.url, video_file, client.media_headers, workers, "Видео")
-    download_track(audio.url, audio_file, client.media_headers, workers, "Озвучка")
+    def refresh_track(audio_name=None):
+        return refresh_hls_track(client.page_url, season, number, video.quality, variant["id"],
+                                 (video.width, video.height), audio_name)
+
+    download_track(video.url, video_file, client.media_headers, workers, "Видео", refresh=refresh_track)
+    download_track(audio.url, audio_file, client.media_headers, workers, "Озвучка",
+                   refresh=lambda: refresh_track(audio.name))
     partial = work / "merged.mp4"
     language = audio.language or ("rus" if "(rus)" in audio.name.lower() else "und")
     print("Объединение видео и озвучки без перекодирования…", flush=True)

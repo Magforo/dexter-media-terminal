@@ -272,6 +272,42 @@ class HybridDownloadTests(unittest.TestCase):
 
 
 class RetryTests(unittest.TestCase):
+    def test_default_uses_resolved_cdn_to_resume_after_interrupted_response(self):
+        player_url = "https://player.test/default"
+        cdn_url = "https://cdn.test/source"
+        requests_seen = []
+
+        class Response:
+            url = cdn_url
+
+            def __init__(self, resumed):
+                self.status_code = 206 if resumed else 200
+                self.headers = {"Content-Type": "video/mp4", "Content-Length": "3" if resumed else "6"}
+                if resumed:
+                    self.headers["Content-Range"] = "bytes 3-5/6"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def iter_content(self, size):
+                if self.status_code == 200:
+                    yield b"abc"
+                    raise requests.ConnectionError("Disconnected")
+                yield b"def"
+
+        def get(url, headers, stream):
+            requests_seen.append((url, headers.get("Range")))
+            return Response(url == cdn_url)
+
+        client = SimpleNamespace(media_headers={}, get=get)
+        with tempfile.TemporaryDirectory() as folder, patch("download_video.time.sleep"):
+            result = fetch_default(client, player_url, Path(folder))
+            self.assertEqual(result.read_bytes(), b"abcdef")
+        self.assertEqual(requests_seen, [(player_url, None), (cdn_url, "bytes=3-")])
+
     def test_default_http_410_refreshes_link_and_continues_partial_file(self):
         requests_seen = []
         class Response:
@@ -294,6 +330,28 @@ class RetryTests(unittest.TestCase):
             self.assertEqual(result.read_bytes(), b'abcdef')
         self.assertEqual(requests_seen, [('https://old.test/file', 'bytes=3-'),
                                          ('https://new.test/file', 'bytes=3-')])
+
+    def test_default_preserves_partial_when_server_ignores_the_range(self):
+        class Response:
+            status_code = 200
+            headers = {"Content-Type": "video/mp4", "Content-Length": "6"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def iter_content(self, size):
+                raise AssertionError("The existing partial file must be kept.")
+
+        client = SimpleNamespace(media_headers={}, get=lambda *args, **kwargs: Response())
+        with tempfile.TemporaryDirectory() as folder, patch("download_video.time.sleep"):
+            partial = Path(folder) / "default_source.mp4.part"
+            partial.write_bytes(b"abc")
+            with self.assertRaisesRegex(DownloadError, "Скачанные части сохранены"):
+                fetch_default(client, "https://example.test/file", Path(folder))
+            self.assertEqual(partial.read_bytes(), b"abc")
 
     def test_timeout_refreshes_url_and_keeps_resume_enabled(self):
         attempts = []

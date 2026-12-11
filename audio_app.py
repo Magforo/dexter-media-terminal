@@ -78,7 +78,7 @@ class AudioApp(App):
             self.status.set("Скачиваем озвучку…")
             return
         if line.startswith("Повторное подключение"):
-            self.status.set("Сервер не отвечает. Переподключаемся, скачанное сохранено…")
+            super()._download_line(line)
             return
         match = re.match(r"Озвучка: ([\d.]+) MiB, фрагменты (\d+)/(\d+)", line)
         if match:

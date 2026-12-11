@@ -492,7 +492,7 @@ class App:
             self.status.set("Скачиваем видео…")
             return
         if line.startswith("Повторное подключение"):
-            self.status.set("Сервер не отвечает. Переподключаемся, скачанное сохранено…")
+            self.status.set(line.replace("Повторное подключение", "Переподключаемся", 1))
             return
         match = re.match(r"(Видео|Озвучка): ([\d.]+) MiB, фрагменты (\d+)/(\d+)", line)
         if match:
