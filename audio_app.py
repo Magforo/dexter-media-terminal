@@ -103,6 +103,7 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
+    ROOT.mkdir(parents=True, exist_ok=True)
     with (ROOT / "audio_app.log").open("a", encoding="utf-8", buffering=1) as log:
         if sys.stdout is None:
             sys.stdout = log

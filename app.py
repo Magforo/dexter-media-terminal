@@ -13,7 +13,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from download_video import Player3, ROOT, normalized_audio
+from download_video import BUNDLED, Player3, ROOT, normalized_audio
 from terminal_theme import BACKGROUND, MUTED, RED, TEAL, TerminalTheme, dark_titlebar
 
 
@@ -185,8 +185,26 @@ class App:
         ttk.Label(footer, text=f"  Сохраняем в {self.OUTPUT_DIR.name}", style="Footer.TLabel",
                   image=theme.icon("folder", MUTED, 18), compound="left").pack(side="left")
         ttk.Button(footer, text="Открыть папку ↗", style="Link.TButton", command=self.open_folder).pack(side="right")
+        if BUNDLED:
+            self._install_tools_menu()
         self.root.bind("<Map>", lambda event: dark_titlebar(self.root) if event.widget is self.root else None)
         self._sync()
+
+    def _install_tools_menu(self):
+        menu = tk.Menu(self.root)
+        tools = tk.Menu(menu, tearoff=False)
+        for label, mode in (("Скачать видео", "--video"), ("Скачать озвучку", "--audio"),
+                            ("Синхронизация звука", "--sync")):
+            tools.add_command(label=label, command=lambda mode=mode: self._open_tool(mode))
+        menu.add_cascade(label="Инструменты", menu=tools)
+        self.root.configure(menu=menu)
+
+    def _open_tool(self, mode):
+        try:
+            subprocess.Popen([sys.executable, mode], cwd=ROOT, creationflags=HIDDEN,
+                             env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+        except OSError as exc:
+            self._error(str(exc))
 
     def _combo(self, parent, label, variable, callback, *, row=0, column=0, gap=0):
         card = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10))
@@ -367,10 +385,14 @@ class App:
         if self.busy or not self.audio.get() or self.url.get().strip() != self.loaded_url:
             return
         self._remember_selection(self.audio.get())
-        python = Path(sys.executable)
-        if python.name.lower() == "pythonw.exe":
-            python = python.with_name("python.exe")
-        command = [str(python), str(ROOT / self.SCRIPT_NAME), self.loaded_url,
+        if BUNDLED:
+            runner = [sys.executable, "--worker", self.SCRIPT_NAME]
+        else:
+            python = Path(sys.executable)
+            if python.name.lower() == "pythonw.exe":
+                python = python.with_name("python.exe")
+            runner = [str(python), str(ROOT / self.SCRIPT_NAME)]
+        command = [*runner, self.loaded_url,
                    "--season", self.season.get(), "--episode", self.episode.get(),
                    "--quality", self.quality.get().removesuffix("p"), "--audio", self.audio.get(),
                    "--output", str(self.OUTPUT_DIR)]
@@ -539,6 +561,7 @@ def main():
         except (AttributeError, OSError):
             pass
     # pythonw has no console; keep diagnostic output available if something goes wrong.
+    ROOT.mkdir(parents=True, exist_ok=True)
     with (ROOT / "app.log").open("a", encoding="utf-8", buffering=1) as log:
         if sys.stdout is None:
             sys.stdout = log

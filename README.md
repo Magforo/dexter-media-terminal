@@ -4,6 +4,14 @@
 
 ## Быстрый старт
 
+Скачайте `DexterMediaTerminal-Windows-x64.exe` со страницы [Releases](https://github.com/Magforo/dexter-media-terminal/releases/latest)
+и запустите его. Для этой версии Python, FFmpeg и установщик не нужны.
+В меню **«Инструменты»** можно открыть загрузчик озвучки и синхронизацию звука.
+Кнопка **«Открыть папку»** показывает загрузки. По умолчанию они находятся в
+`%LOCALAPPDATA%\DexterMediaTerminal\downloads` или `audio_downloads`.
+
+### Запуск из исходников
+
 1. Установите [Python 3.12 для Windows](https://www.python.org/downloads/windows/).
 2. На GitHub нажмите **Code → Download ZIP** и распакуйте архив.
 3. Откройте `Start.bat`. При первом запуске программа установит зависимости, затем откроет окно.
@@ -103,3 +111,14 @@ powershell -ExecutionPolicy Bypass -File .\download_example.ps1
 ## Лицензия
 
 Исходный код распространяется по [лицензии MIT](LICENSE).
+
+### Сборка EXE
+
+На Windows x64 с Python 3.12 выполните:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
+```
+
+Готовый файл появится в `dist`. Сведения о сторонних компонентах собраны в
+[THIRD_PARTY.md](THIRD_PARTY.md).

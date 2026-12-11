@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, ip_address
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -25,7 +26,9 @@ from urllib3.util.retry import Retry
 import yt_dlp
 
 
-ROOT = Path(__file__).resolve().parent
+BUNDLED = getattr(sys, "frozen", False)
+ROOT = (Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DexterMediaTerminal"
+        if BUNDLED else Path(__file__).resolve().parent)
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
 PROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
@@ -367,7 +370,7 @@ def playlist_duration(client: Player3, url: str) -> float:
 
 
 def ffmpeg_path() -> str:
-    installed = shutil.which("ffmpeg")
+    installed = None if BUNDLED else shutil.which("ffmpeg")
     if installed:
         return installed
     import imageio_ffmpeg
